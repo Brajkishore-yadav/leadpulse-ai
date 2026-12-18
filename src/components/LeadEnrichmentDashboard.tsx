@@ -2,34 +2,27 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  Activity,
-  AlertTriangle,
+  AlertCircle,
+  ArrowRight,
   ArrowUpRight,
-  Bot,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Copy,
-  Cpu,
-  Database,
-  Download,
   FileJson,
   FileSpreadsheet,
   Globe,
   Layers,
-  ExternalLink,
+  LayoutGrid,
   Loader2,
   Mail,
   Plus,
   Search,
-  ShieldCheck,
   Sparkles,
+  Table2,
   Terminal,
-  Trash2,
   Users,
+  X,
   XCircle,
-  Zap,
 } from "lucide-react";
 import type {
   EnrichmentResult,
@@ -52,13 +45,13 @@ interface LiveDomainState {
   message: string;
 }
 
-const STAGE_LABELS: Record<PipelineStage, string> = {
+const STAGE_SHORT: Record<PipelineStage, string> = {
   queued: "Queued",
-  crawling: "Step 1 · Crawling & Discovery",
-  optimizing: "Step 2 · DOM Token Optimization",
-  extracting: "Step 3 · Structured Extraction",
-  searching: "Bonus · External LinkedIn Search",
-  completed: "Completed",
+  crawling: "Crawling pages",
+  optimizing: "Stripping DOM",
+  extracting: "Extracting schema",
+  searching: "LinkedIn lookup",
+  completed: "Done",
   failed: "Failed",
 };
 
@@ -75,8 +68,10 @@ export default function LeadEnrichmentDashboard() {
     {}
   );
   const [results, setResults] = useState<EnrichmentResult[]>([]);
-  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>(
-    {}
+  const [selectedDomain, setSelectedDomain] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"dossier" | "table">("dossier");
+  const [detailTab, setDetailTab] = useState<"overview" | "telemetry">(
+    "overview"
   );
   const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthInfo | null>(null);
@@ -87,10 +82,13 @@ export default function LeadEnrichmentDashboard() {
       .then((data: HealthInfo | null) => {
         if (data) setHealth(data);
       })
-      .catch(() => {
-        // Non-blocking health check
-      });
+      .catch(() => {});
   }, []);
+
+  const activeResult = useMemo(() => {
+    if (results.length === 0) return null;
+    return results.find((r) => r.domain === selectedDomain) || results[0];
+  }, [results, selectedDomain]);
 
   const parseAndAddDomains = (raw: string) => {
     setFormError(null);
@@ -107,7 +105,7 @@ export default function LeadEnrichmentDashboard() {
       .filter(Boolean);
 
     if (candidates.length === 0) {
-      setFormError("Enter at least one valid domain (e.g., supabase.com).");
+      setFormError("Enter a valid domain such as stripe.com or linear.app.");
       return;
     }
 
@@ -128,37 +126,31 @@ export default function LeadEnrichmentDashboard() {
     setDomains((prev) => prev.filter((d) => d !== target));
   };
 
-  const loadPresetTargets = () => {
-    setFormError(null);
-    setDomains(TEST_TARGETS);
-  };
+  const runEnrichment = async (overrideDomains?: string[]) => {
+    const pendingFromInput = domainInput.trim()
+      ? domainInput
+          .split(/[\s,;]+/)
+          .map((s) =>
+            s
+              .trim()
+              .toLowerCase()
+              .replace(/^https?:\/\//, "")
+              .replace(/^www\./, "")
+              .split("/")[0]
+          )
+          .filter(Boolean)
+      : [];
 
-  const runEnrichment = async () => {
-    if (domainInput.trim()) {
+    if (pendingFromInput.length > 0) {
       parseAndAddDomains(domainInput);
     }
 
-    const targetList = domainInput.trim()
-      ? Array.from(
-          new Set([
-            ...domains,
-            ...domainInput
-              .split(/[\s,;]+/)
-              .map((s) =>
-                s
-                  .trim()
-                  .toLowerCase()
-                  .replace(/^https?:\/\//, "")
-                  .replace(/^www\./, "")
-                  .split("/")[0]
-              )
-              .filter(Boolean),
-          ])
-        )
-      : domains;
+    const targetList =
+      overrideDomains ||
+      Array.from(new Set([...domains, ...pendingFromInput]));
 
     if (targetList.length === 0) {
-      setFormError("Add at least one company domain before running the agent.");
+      setFormError("Add at least one company domain to start enrichment.");
       return;
     }
 
@@ -166,13 +158,14 @@ export default function LeadEnrichmentDashboard() {
     setApiError(null);
     setFormError(null);
     setResults([]);
+    setSelectedDomain(null);
 
     const initialLive: Record<string, LiveDomainState> = {};
     for (const d of targetList) {
       initialLive[d] = {
         domain: d,
         stage: "queued",
-        message: "Waiting for worker slot...",
+        message: "Queued for worker",
       };
     }
     setLiveStates(initialLive);
@@ -236,11 +229,12 @@ export default function LeadEnrichmentDashboard() {
                 );
                 return [...filtered, evt.result!];
               });
+              setSelectedDomain((prev) => prev || evt.result!.domain);
             } else if (evt.type === "batch_complete" && evt.results) {
               setResults(evt.results);
             }
           } catch {
-            // Ignore malformed SSE chunk
+            // Ignore malformed chunk
           }
         }
       }
@@ -284,8 +278,11 @@ export default function LeadEnrichmentDashboard() {
   }, [results]);
 
   const exportJson = () => {
-    const payload = JSON.stringify(results, null, 2);
-    triggerDownload(payload, "output.json", "application/json");
+    triggerDownload(
+      JSON.stringify(results, null, 2),
+      "output.json",
+      "application/json"
+    );
   };
 
   const exportCsv = () => {
@@ -341,567 +338,645 @@ export default function LeadEnrichmentDashboard() {
   const handleCopyEmail = (email: string) => {
     navigator.clipboard.writeText(email);
     setCopiedEmail(email);
-    setTimeout(() => setCopiedEmail(null), 1800);
+    setTimeout(() => setCopiedEmail(null), 1600);
   };
 
   return (
-    <div className="min-h-screen text-slate-100">
-      {/* Top Navigation / Brand Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
+    <div className="relative min-h-screen bg-[#09090b] text-zinc-100">
+      {/* Subtle Top Ambient Spotlight */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[420px] bg-[radial-gradient(ellipse_80%_50%_at_50%_-10%,rgba(255,255,255,0.08),transparent)]"
+      />
+      <div
+        aria-hidden="true"
+        className="bg-grid-subtle pointer-events-none absolute inset-x-0 top-0 h-[420px] [mask-image:linear-gradient(to_bottom,white,transparent)]"
+      />
+
+      {/* Minimalist Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#09090b]/80 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-[1280px] items-center justify-between px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500 to-emerald-500 text-slate-950 shadow-lg shadow-cyan-500/20">
-              <Bot className="h-5 w-5" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-md border border-white/15 bg-white text-zinc-950">
+              <Layers className="h-3.5 w-3.5 stroke-[2.2]" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-semibold tracking-tight text-white sm:text-lg">
-                  LeadPulse AI
-                </h1>
-                <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[11px] font-medium text-cyan-300">
-                  v1.0
-                </span>
-              </div>
-              <p className="text-xs text-slate-400">
-                Autonomous Lead Enrichment &amp; DOM Token Optimization Agent
-              </p>
-            </div>
+            <span className="text-sm font-semibold tracking-tight text-white">
+              leadpulse<span className="text-zinc-500">.ai</span>
+            </span>
+            <span className="hidden h-4 w-px bg-white/10 sm:inline-block" />
+            <span className="hidden font-mono text-[11px] text-zinc-400 sm:inline-block">
+              Autonomous Enrichment Engine
+            </span>
           </div>
 
-          {health && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/90 px-3 py-1 text-slate-300">
-                <Cpu className="h-3.5 w-3.5 text-cyan-400" />
-                {health.activeLlm}
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/90 px-3 py-1 text-slate-300">
-                <Search className="h-3.5 w-3.5 text-emerald-400" />
-                {health.activeSearch}
-              </span>
-            </div>
-          )}
+          <div className="flex items-center gap-2.5">
+            {health && (
+              <div className="hidden items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 text-[11px] text-zinc-300 md:flex">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                <span>{health.activeLlm}</span>
+              </div>
+            )}
+            <a
+              href="https://github.com/Brajkishore-yadav/leadpulse-ai"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-white/20 hover:text-white"
+            >
+              GitHub
+              <ArrowUpRight className="h-3 w-3 text-zinc-500" />
+            </a>
+          </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6 lg:px-8">
-        {/* Control Panel */}
-        <section className="rounded-2xl border border-slate-800/90 bg-slate-900/60 p-5 shadow-2xl shadow-black/40 backdrop-blur-md sm:p-6">
-          <div className="flex flex-col justify-between gap-4 border-b border-slate-800/80 pb-5 sm:flex-row sm:items-center">
-            <div>
-              <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-                <Globe className="h-4 w-4 text-cyan-400" />
-                Target Company Domains
-              </h2>
-              <p className="mt-1 text-xs text-slate-400">
-                Enter one or more domains (comma, space, or newline separated).
-                The agent crawls homepages + key subpages, strips boilerplate,
-                and outputs structured intelligence.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={loadPresetTargets}
-              disabled={isRunning}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs font-medium text-cyan-300 transition hover:bg-cyan-500/20 disabled:opacity-50"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Load Test Targets (postman, supabase, vapi)
-            </button>
+      <main className="relative mx-auto max-w-[1280px] px-4 pb-20 pt-10 sm:px-6 lg:px-8">
+        {/* Editorial Hero Header */}
+        <section className="mx-auto max-w-3xl text-center">
+          <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.03] px-3 py-1 text-[11px] font-medium tracking-wide text-zinc-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            CRAWL · TOKEN OPTIMIZE · STRUCTURED JSON
           </div>
+          <h1 className="mt-4 text-3xl font-semibold tracking-[-0.03em] text-white sm:text-5xl sm:leading-[1.08]">
+            Turn any company domain into{" "}
+            <span className="bg-gradient-to-b from-white to-zinc-400 bg-clip-text text-transparent">
+              structured GTM intelligence.
+            </span>
+          </h1>
+          <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-zinc-400 sm:text-[15px]">
+            Multi-page web crawler with DOM boilerplate stripping, strict schema
+            extraction, external LinkedIn lookup, and real-time cost telemetry.
+          </p>
+        </section>
 
-          {/* Domain Input + Chips */}
-          <div className="mt-5 space-y-4">
-            <div className="flex flex-col gap-2.5 sm:flex-row">
-              <div className="relative flex-1">
-                <input
-                  type="text"
-                  value={domainInput}
-                  onChange={(e) => setDomainInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      parseAndAddDomains(domainInput);
-                    }
-                  }}
-                  placeholder="Add domains e.g. stripe.com, linear.app, vercel.com"
-                  aria-label="Target company domains"
+        {/* Command Input Bar */}
+        <section className="mx-auto mt-8 max-w-4xl rounded-2xl border border-white/10 bg-zinc-950/90 p-2 shadow-[0_20px_70px_-15px_rgba(0,0,0,0.8)]">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="relative flex flex-1 items-center">
+              <Globe className="pointer-events-none absolute left-3.5 h-4 w-4 text-zinc-500" />
+              <input
+                type="text"
+                value={domainInput}
+                onChange={(e) => setDomainInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    parseAndAddDomains(domainInput);
+                  }
+                }}
+                placeholder="Enter domains (e.g. stripe.com, linear.app) and press Enter..."
+                aria-label="Target company domains"
+                disabled={isRunning}
+                className="h-11 w-full rounded-xl bg-transparent pl-10 pr-20 text-sm text-white placeholder-zinc-500 outline-none disabled:opacity-50"
+              />
+              {domainInput.trim() && (
+                <button
+                  type="button"
+                  onClick={() => parseAndAddDomains(domainInput)}
                   disabled={isRunning}
-                  className="w-full rounded-xl border border-slate-700/80 bg-slate-950/80 px-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20 disabled:opacity-60"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => parseAndAddDomains(domainInput)}
-                disabled={isRunning || !domainInput.trim()}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
-              >
-                <Plus className="h-4 w-4" />
-                Add
-              </button>
-            </div>
-
-            {formError && (
-              <div
-                role="alert"
-                className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
-              >
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                {formError}
-              </div>
-            )}
-
-            {/* Active Domain Chips */}
-            <div className="flex flex-wrap items-center gap-2">
-              {domains.length === 0 ? (
-                <span className="text-xs italic text-slate-500">
-                  No domains queued. Add a domain above or load the 3 test
-                  targets.
-                </span>
-              ) : (
-                domains.map((d) => (
-                  <span
-                    key={d}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/80 px-3 py-1.5 font-mono text-xs text-slate-200"
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
-                    {d}
-                    <button
-                      type="button"
-                      onClick={() => removeDomain(d)}
-                      disabled={isRunning}
-                      aria-label={`Remove ${d}`}
-                      className="ml-1 text-slate-400 transition hover:text-rose-400 disabled:opacity-40"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </span>
-                ))
+                  className="absolute right-2 inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.06] px-2.5 py-1 text-xs font-medium text-zinc-200 transition hover:bg-white/10"
+                >
+                  <Plus className="h-3 w-3" />
+                  Add
+                </button>
               )}
             </div>
 
-            {/* Pipeline Options & Execute CTA */}
-            <div className="flex flex-col justify-between gap-4 border-t border-slate-800/80 pt-4 sm:flex-row sm:items-center">
-              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
-                <label className="flex items-center gap-2">
-                  <span className="text-slate-400">Max Subpages:</span>
-                  <select
-                    value={maxSubpages}
-                    onChange={(e) => setMaxSubpages(Number(e.target.value))}
+            <button
+              type="button"
+              onClick={() => runEnrichment()}
+              disabled={isRunning || (domains.length === 0 && !domainInput.trim())}
+              className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-5 text-sm font-medium text-zinc-950 transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {isRunning ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Enriching...
+                </>
+              ) : (
+                <>
+                  Enrich Domains
+                  <ArrowRight className="h-4 w-4" />
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Domain Chips & Controls Row */}
+          <div className="mt-2 flex flex-col justify-between gap-3 border-t border-white/[0.06] px-2 pt-2.5 pb-1 sm:flex-row sm:items-center">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {domains.map((d) => (
+                <span
+                  key={d}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-xs text-zinc-200"
+                >
+                  {d}
+                  <button
+                    type="button"
+                    onClick={() => removeDomain(d)}
                     disabled={isRunning}
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white outline-none focus:border-cyan-500"
+                    aria-label={`Remove ${d}`}
+                    className="text-zinc-500 transition hover:text-white disabled:opacity-40"
                   >
-                    <option value={2}>2 pages</option>
-                    <option value={4}>4 pages</option>
-                    <option value={6}>6 pages</option>
-                  </select>
-                </label>
-
-                <label className="flex cursor-pointer items-center gap-2 select-none">
-                  <input
-                    type="checkbox"
-                    checked={enableSearchEnrichment}
-                    onChange={(e) =>
-                      setEnableSearchEnrichment(e.target.checked)
-                    }
-                    disabled={isRunning}
-                    className="h-4 w-4 rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-cyan-500/30"
-                  />
-                  <span>External LinkedIn Search Fallback</span>
-                </label>
-              </div>
-
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
               <button
                 type="button"
-                onClick={runEnrichment}
-                disabled={isRunning || (domains.length === 0 && !domainInput.trim())}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 shadow-lg shadow-cyan-500/20 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => {
+                  setFormError(null);
+                  setDomains(TEST_TARGETS);
+                }}
+                disabled={isRunning}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-zinc-400 transition hover:bg-white/[0.05] hover:text-zinc-200 disabled:opacity-40"
               >
-                {isRunning ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Agent Running...
-                  </>
-                ) : (
-                  <>
-                    <Zap className="h-4 w-4" />
-                    Run Enrichment Pipeline
-                  </>
-                )}
+                <Sparkles className="h-3 w-3" />
+                Reset presets
               </button>
             </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-400">
+              <label className="flex items-center gap-1.5">
+                <span>Depth:</span>
+                <select
+                  value={maxSubpages}
+                  onChange={(e) => setMaxSubpages(Number(e.target.value))}
+                  disabled={isRunning}
+                  className="rounded-md border border-white/10 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 outline-none"
+                >
+                  <option value={2}>2 pages</option>
+                  <option value={4}>4 pages</option>
+                  <option value={6}>6 pages</option>
+                </select>
+              </label>
+
+              <label className="flex cursor-pointer items-center gap-1.5 select-none">
+                <input
+                  type="checkbox"
+                  checked={enableSearchEnrichment}
+                  onChange={(e) => setEnableSearchEnrichment(e.target.checked)}
+                  disabled={isRunning}
+                  className="h-3.5 w-3.5 rounded border-white/20 bg-zinc-900 accent-white"
+                />
+                <span>LinkedIn Search</span>
+              </label>
+            </div>
           </div>
+
+          {formError && (
+            <div
+              role="alert"
+              className="mx-2 mt-2 flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+            >
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              {formError}
+            </div>
+          )}
         </section>
 
-        {/* Global API Error */}
+        {/* API Error Banner */}
         {apiError && (
           <div
             role="alert"
-            className="flex items-start gap-3 rounded-xl border border-rose-500/40 bg-rose-950/40 p-4 text-sm text-rose-200"
+            className="mx-auto mt-6 flex max-w-4xl items-center gap-3 rounded-xl border border-rose-500/30 bg-rose-950/30 px-4 py-3 text-xs text-rose-200"
           >
-            <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
-            <div>
-              <p className="font-semibold">Pipeline Error</p>
-              <p className="mt-0.5 text-xs text-rose-300">{apiError}</p>
-            </div>
+            <XCircle className="h-4 w-4 shrink-0 text-rose-400" />
+            <span>{apiError}</span>
           </div>
         )}
 
-        {/* Real-time Streaming Progress Tracker */}
+        {/* Live Execution Strip */}
         {isRunning && Object.keys(liveStates).length > 0 && (
-          <section className="rounded-2xl border border-cyan-500/20 bg-slate-900/70 p-5">
-            <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-cyan-300">
-              <Activity className="h-4 w-4 animate-pulse" />
-              Live Agent Execution Telemetry
+          <section className="mx-auto mt-6 max-w-4xl rounded-xl border border-white/10 bg-zinc-950/80 p-4">
+            <div className="mb-3 flex items-center justify-between text-xs">
+              <span className="font-medium text-zinc-200">
+                Pipeline Execution
+              </span>
+              <span className="font-mono text-[11px] text-zinc-400">
+                Streaming live events
+              </span>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-2.5 sm:grid-cols-3">
               {Object.values(liveStates).map((item) => (
                 <div
                   key={item.domain}
-                  className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5"
+                  className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-semibold text-white">
+                  <div className="min-w-0">
+                    <p className="truncate font-mono text-xs font-medium text-white">
                       {item.domain}
-                    </span>
-                    {item.stage === "completed" ? (
-                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                    ) : item.stage === "failed" ? (
-                      <XCircle className="h-4 w-4 text-rose-400" />
-                    ) : (
-                      <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
-                    )}
+                    </p>
+                    <p className="truncate text-[11px] text-zinc-400">
+                      {STAGE_SHORT[item.stage]}
+                    </p>
                   </div>
-                  <p className="mt-1.5 text-[11px] font-medium text-cyan-300">
-                    {STAGE_LABELS[item.stage]}
-                  </p>
-                  <p className="mt-0.5 truncate text-[11px] text-slate-400">
-                    {item.message}
-                  </p>
+                  {item.stage === "completed" ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  ) : item.stage === "failed" ? (
+                    <XCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                  ) : (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-zinc-300" />
+                  )}
                 </div>
               ))}
             </div>
           </section>
         )}
 
-        {/* Batch Summary & Export Bar */}
-        {summary && (
-          <section className="space-y-4">
-            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-              <h2 className="text-lg font-semibold text-white">
-                Extracted Lead Intelligence
-              </h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={exportJson}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-cyan-500/50 hover:text-white"
-                >
-                  <FileJson className="h-3.5 w-3.5 text-cyan-400" />
-                  Export output.json
-                </button>
-                <button
-                  type="button"
-                  onClick={exportCsv}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-emerald-500/50 hover:text-white"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
-                  Export output.csv
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <MetricCard
-                label="Domains Succeeded"
-                value={`${summary.succeeded} / ${summary.total}`}
-                icon={<ShieldCheck className="h-4 w-4 text-emerald-400" />}
-              />
-              <MetricCard
-                label="Avg Confidence"
-                value={`${summary.avgConfidence}%`}
-                icon={<Sparkles className="h-4 w-4 text-cyan-400" />}
-              />
-              <MetricCard
-                label="Token Savings"
-                value={`${summary.avgSavings}%`}
-                icon={<Layers className="h-4 w-4 text-violet-400" />}
-              />
-              <MetricCard
-                label="Total API Cost"
-                value={`$${summary.totalCost}`}
-                icon={<Database className="h-4 w-4 text-amber-400" />}
-              />
-            </div>
-          </section>
-        )}
-
-        {/* Results Grid */}
+        {/* Results Workspace */}
         {results.length > 0 ? (
-          <section className="grid gap-5">
-            {results.map((res) => {
-              const intel = res.intelligence;
-              const isExpanded = Boolean(expandedCards[res.domain]);
+          <section className="mt-10 space-y-5">
+            {/* Metrics + Toolbar */}
+            {summary && (
+              <div className="flex flex-col justify-between gap-4 border-b border-white/[0.08] pb-4 sm:flex-row sm:items-center">
+                <div className="flex flex-wrap items-center gap-6">
+                  <StatInline
+                    label="Succeeded"
+                    value={`${summary.succeeded}/${summary.total}`}
+                  />
+                  <StatInline
+                    label="Avg Confidence"
+                    value={`${summary.avgConfidence}%`}
+                  />
+                  <StatInline
+                    label="Tokens Stripped"
+                    value={`${summary.avgSavings}%`}
+                  />
+                  <StatInline label="Est. Cost" value={`$${summary.totalCost}`} />
+                </div>
 
-              return (
-                <article
-                  key={res.domain}
-                  className="overflow-hidden rounded-2xl border border-slate-800/90 bg-slate-900/65 shadow-xl transition hover:border-slate-700"
-                >
-                  {/* Card Header */}
-                  <div className="flex flex-col justify-between gap-4 border-b border-slate-800/80 p-5 sm:flex-row sm:items-center">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <h3 className="text-lg font-semibold text-white">
-                          {intel?.companyName || res.domain}
-                        </h3>
-                        <a
-                          href={`https://${res.domain}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-xs text-slate-300 transition hover:border-cyan-500/50 hover:text-cyan-300"
-                        >
-                          {res.domain}
-                          <ArrowUpRight className="h-3 w-3" />
-                        </a>
-                        <StatusBadge status={res.status} />
-                        {res.searchEnriched && (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 py-0.5 text-[11px] font-medium text-violet-300">
-                            <Search className="h-3 w-3" />
-                            Search Enriched
-                          </span>
-                        )}
-                      </div>
-                      <p className="font-mono text-[11px] text-slate-400">
-                        {res.crawledPages.filter((p) => p.status === "ok").length}{" "}
-                        pages crawled · {(res.durationMs / 1000).toFixed(2)}s ·{" "}
-                        {res.tokenMetrics.tokenSavingsPercent}% tokens stripped
-                      </p>
-                    </div>
-
-                    {intel && (
-                      <div className="flex items-center gap-3">
-                        <div className="text-right">
-                          <div className="text-[11px] uppercase tracking-wider text-slate-400">
-                            Confidence
-                          </div>
-                          <div className="font-mono text-base font-bold text-emerald-400">
-                            {(intel.confidenceScore * 100).toFixed(0)}%
-                          </div>
-                        </div>
-                        <div className="h-2.5 w-24 overflow-hidden rounded-full bg-slate-800">
-                          <div
-                            className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all"
-                            style={{
-                              width: `${Math.round(intel.confidenceScore * 100)}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Card Body */}
-                  {intel ? (
-                    <div className="grid gap-6 p-5 lg:grid-cols-3">
-                      {/* Overview & ICP */}
-                      <div className="space-y-4 lg:col-span-2">
-                        <div>
-                          <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                            Company Overview
-                          </h4>
-                          <p className="mt-1.5 text-sm leading-relaxed text-slate-200">
-                            {intel.overview}
-                          </p>
-                        </div>
-
-                        <div>
-                          <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                            Target Audience / ICP
-                          </h4>
-                          <p className="mt-1.5 inline-flex items-center gap-2 rounded-lg border border-cyan-500/20 bg-cyan-500/5 px-3 py-2 text-sm text-cyan-200">
-                            {intel.targetAudience}
-                          </p>
-                        </div>
-
-                        {/* Contact Points */}
-                        <div>
-                          <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                            Public Contact Points
-                          </h4>
-                          {intel.contactPoints.length > 0 ? (
-                            <div className="mt-2 flex flex-wrap gap-2">
-                              {intel.contactPoints.map((email) => (
-                                <button
-                                  key={email}
-                                  type="button"
-                                  onClick={() => handleCopyEmail(email)}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-200 transition hover:border-cyan-500/50"
-                                >
-                                  <Mail className="h-3.5 w-3.5 text-cyan-400" />
-                                  {email}
-                                  {copiedEmail === email ? (
-                                    <Check className="h-3.5 w-3.5 text-emerald-400" />
-                                  ) : (
-                                    <Copy className="h-3 w-3 text-slate-500" />
-                                  )}
-                                </button>
-                              ))}
-                            </div>
-                          ) : (
-                            <p className="mt-1.5 text-xs italic text-slate-500">
-                              No public email addresses exposed on crawled pages.
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Leadership / Team */}
-                      <div className="rounded-xl border border-slate-800/80 bg-slate-950/60 p-4">
-                        <h4 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                          <Users className="h-3.5 w-3.5 text-cyan-400" />
-                          Key Leadership &amp; Team
-                        </h4>
-                        {intel.leadership.length > 0 ? (
-                          <ul className="mt-3 space-y-2.5">
-                            {intel.leadership.map((person, idx) => (
-                              <li
-                                key={`${person.name}-${idx}`}
-                                className="flex items-start justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/70 p-2.5"
-                              >
-                                <div className="min-w-0">
-                                  <p className="truncate text-sm font-medium text-white">
-                                    {person.name}
-                                  </p>
-                                  <p className="truncate text-xs text-slate-400">
-                                    {person.role}
-                                  </p>
-                                </div>
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                                    {person.source}
-                                  </span>
-                                  {person.linkedinUrl && (
-                                    <a
-                                      href={person.linkedinUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      aria-label={`${person.name} LinkedIn`}
-                                      className="rounded-md border border-sky-500/30 bg-sky-500/10 p-1 text-sky-400 transition hover:bg-sky-500/20"
-                                    >
-                                      <ExternalLink className="h-3.5 w-3.5" />
-                                    </a>
-                                  )}
-                                </div>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <p className="mt-3 text-xs italic text-slate-500">
-                            No individual leadership profiles found on crawled
-                            pages or search fallback.
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="p-5">
-                      <div className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
-                        <AlertTriangle className="h-4 w-4 shrink-0" />
-                        <span>
-                          {res.error ||
-                            "Unable to extract structured intelligence for this domain."}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Expandable Crawl & Token Telemetry */}
-                  <div className="border-t border-slate-800/80 bg-slate-950/40">
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* View Switcher */}
+                  <div className="inline-flex rounded-lg border border-white/10 bg-zinc-950 p-0.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        setExpandedCards((prev) => ({
-                          ...prev,
-                          [res.domain]: !prev[res.domain],
-                        }))
-                      }
-                      className="flex w-full items-center justify-between px-5 py-3 text-xs font-medium text-slate-400 transition hover:text-slate-200"
+                      onClick={() => setViewMode("dossier")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                        viewMode === "dossier"
+                          ? "bg-white/10 text-white"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
                     >
-                      <span className="flex items-center gap-2">
-                        <Terminal className="h-3.5 w-3.5 text-cyan-400" />
-                        Crawl Logs, Token Optimization &amp; Cost Telemetry
-                      </span>
-                      {isExpanded ? (
-                        <ChevronUp className="h-4 w-4" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4" />
-                      )}
+                      <LayoutGrid className="h-3.5 w-3.5" />
+                      Dossier
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("table")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                        viewMode === "table"
+                          ? "bg-white/10 text-white"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      <Table2 className="h-3.5 w-3.5" />
+                      Table
+                    </button>
+                  </div>
 
-                    {isExpanded && (
-                      <div className="space-y-4 border-t border-slate-800/70 px-5 py-4 text-xs">
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                          <div className="rounded-lg border border-slate-800 bg-slate-900/80 p-3">
-                            <span className="text-slate-400">Raw HTML</span>
-                            <p className="mt-1 font-mono text-sm font-semibold text-white">
-                              {(res.tokenMetrics.rawHtmlBytes / 1024).toFixed(1)}{" "}
-                              KB
+                  <button
+                    type="button"
+                    onClick={exportJson}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/[0.08]"
+                  >
+                    <FileJson className="h-3.5 w-3.5 text-zinc-400" />
+                    JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={exportCsv}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/[0.08]"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-zinc-400" />
+                    CSV
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {viewMode === "table" ? (
+              /* Clay-style Clean Data Table */
+              <div className="overflow-hidden rounded-xl border border-white/10 bg-zinc-950/80">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-white/[0.08] bg-white/[0.02] text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                        <th className="px-4 py-3">Company</th>
+                        <th className="px-4 py-3">Overview</th>
+                        <th className="px-4 py-3">Target ICP</th>
+                        <th className="px-4 py-3">Contacts</th>
+                        <th className="px-4 py-3">Leadership</th>
+                        <th className="px-4 py-3 text-right">Confidence</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/[0.06]">
+                      {results.map((r) => (
+                        <tr
+                          key={r.domain}
+                          onClick={() => {
+                            setSelectedDomain(r.domain);
+                            setViewMode("dossier");
+                          }}
+                          className="cursor-pointer transition hover:bg-white/[0.03]"
+                        >
+                          <td className="px-4 py-3.5 align-top">
+                            <div className="font-medium text-white">
+                              {r.intelligence?.companyName || r.domain}
+                            </div>
+                            <div className="font-mono text-[11px] text-zinc-500">
+                              {r.domain}
+                            </div>
+                          </td>
+                          <td className="max-w-xs px-4 py-3.5 align-top text-zinc-300">
+                            <p className="line-clamp-2">
+                              {r.intelligence?.overview || r.error || "—"}
+                            </p>
+                          </td>
+                          <td className="max-w-[200px] px-4 py-3.5 align-top text-zinc-300">
+                            <p className="line-clamp-2">
+                              {r.intelligence?.targetAudience || "—"}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3.5 align-top font-mono text-[11px] text-zinc-300">
+                            {r.intelligence?.contactPoints.slice(0, 2).join(", ") ||
+                              "—"}
+                          </td>
+                          <td className="px-4 py-3.5 align-top text-zinc-300">
+                            {r.intelligence?.leadership.length
+                              ? `${r.intelligence.leadership.length} profiles`
+                              : "—"}
+                          </td>
+                          <td className="px-4 py-3.5 text-right align-top font-mono font-medium text-emerald-400">
+                            {r.intelligence
+                              ? `${(r.intelligence.confidenceScore * 100).toFixed(0)}%`
+                              : "0%"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              /* Master-Detail Dossier Workspace */
+              <div className="grid gap-5 lg:grid-cols-12">
+                {/* Left Sidebar List */}
+                <div className="space-y-2 lg:col-span-4">
+                  {results.map((r) => {
+                    const isSelected = activeResult?.domain === r.domain;
+                    return (
+                      <button
+                        key={r.domain}
+                        type="button"
+                        onClick={() => setSelectedDomain(r.domain)}
+                        className={`w-full rounded-xl border p-4 text-left transition ${
+                          isSelected
+                            ? "border-white/25 bg-white/[0.06]"
+                            : "border-white/[0.07] bg-zinc-950/60 hover:border-white/15 hover:bg-white/[0.03]"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-white">
+                              {r.intelligence?.companyName || r.domain}
+                            </p>
+                            <p className="truncate font-mono text-xs text-zinc-400">
+                              {r.domain}
                             </p>
                           </div>
-                          <div className="rounded-lg border border-slate-800 bg-slate-900/80 p-3">
-                            <span className="text-slate-400">
-                              Optimized Context
+                          {r.intelligence ? (
+                            <span className="shrink-0 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-400 tabular-nums">
+                              {(r.intelligence.confidenceScore * 100).toFixed(0)}%
                             </span>
-                            <p className="mt-1 font-mono text-sm font-semibold text-emerald-400">
-                              {res.tokenMetrics.optimizedTokens.toLocaleString()}{" "}
-                              tokens
+                          ) : (
+                            <span className="shrink-0 rounded-md border border-rose-500/25 bg-rose-500/10 px-2 py-0.5 font-mono text-[11px] text-rose-400">
+                              ERR
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-3 flex items-center gap-3 font-mono text-[11px] text-zinc-500">
+                          <span>
+                            {r.crawledPages.filter((p) => p.status === "ok").length}{" "}
+                            pages
+                          </span>
+                          <span>·</span>
+                          <span>{r.tokenMetrics.tokenSavingsPercent}% saved</span>
+                          <span>·</span>
+                          <span>{(r.durationMs / 1000).toFixed(1)}s</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Right Detail Dossier */}
+                {activeResult && (
+                  <div className="rounded-2xl border border-white/10 bg-zinc-950/80 lg:col-span-8">
+                    <div className="flex flex-col justify-between gap-4 border-b border-white/[0.08] p-6 sm:flex-row sm:items-center">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <h2 className="text-xl font-semibold tracking-tight text-white">
+                            {activeResult.intelligence?.companyName ||
+                              activeResult.domain}
+                          </h2>
+                          <a
+                            href={`https://${activeResult.domain}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.03] px-2 py-0.5 font-mono text-xs text-zinc-300 transition hover:border-white/25 hover:text-white"
+                          >
+                            {activeResult.domain}
+                            <ArrowUpRight className="h-3 w-3" />
+                          </a>
+                          {activeResult.searchEnriched && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[11px] text-zinc-300">
+                              <Search className="h-3 w-3" />
+                              Search Enriched
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 font-mono text-xs text-zinc-500">
+                          Model: {activeResult.tokenMetrics.modelUsed} ·{" "}
+                          {activeResult.tokenMetrics.optimizedTokens.toLocaleString()}{" "}
+                          tokens
+                        </p>
+                      </div>
+
+                      <div className="inline-flex rounded-lg border border-white/10 bg-black/40 p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setDetailTab("overview")}
+                          className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                            detailTab === "overview"
+                              ? "bg-white/10 text-white"
+                              : "text-zinc-400 hover:text-zinc-200"
+                          }`}
+                        >
+                          Intelligence
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDetailTab("telemetry")}
+                          className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                            detailTab === "telemetry"
+                              ? "bg-white/10 text-white"
+                              : "text-zinc-400 hover:text-zinc-200"
+                          }`}
+                        >
+                          Crawl &amp; Cost
+                        </button>
+                      </div>
+                    </div>
+
+                    {detailTab === "overview" ? (
+                      activeResult.intelligence ? (
+                        <div className="space-y-6 p-6">
+                          <div>
+                            <h3 className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                              Company Overview
+                            </h3>
+                            <p className="mt-2 text-sm leading-relaxed text-zinc-200">
+                              {activeResult.intelligence.overview}
                             </p>
                           </div>
-                          <div className="rounded-lg border border-slate-800 bg-slate-900/80 p-3">
-                            <span className="text-slate-400">
-                              Provider / Model
-                            </span>
-                            <p className="mt-1 truncate font-mono text-sm font-semibold text-cyan-300">
-                              {res.tokenMetrics.modelUsed}
+
+                          <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-4">
+                            <h3 className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                              Target Audience / ICP
+                            </h3>
+                            <p className="mt-1.5 text-sm text-zinc-100">
+                              {activeResult.intelligence.targetAudience}
                             </p>
                           </div>
-                          <div className="rounded-lg border border-slate-800 bg-slate-900/80 p-3">
-                            <span className="text-slate-400">
-                              Estimated Cost
-                            </span>
-                            <p className="mt-1 font-mono text-sm font-semibold text-amber-300">
-                              ${res.tokenMetrics.estimatedCostUsd.toFixed(6)}
-                            </p>
+
+                          <div className="grid gap-6 sm:grid-cols-2">
+                            {/* Contact Points */}
+                            <div>
+                              <h3 className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                                <Mail className="h-3.5 w-3.5" />
+                                Contact Points
+                              </h3>
+                              {activeResult.intelligence.contactPoints.length >
+                              0 ? (
+                                <div className="mt-2.5 flex flex-wrap gap-2">
+                                  {activeResult.intelligence.contactPoints.map(
+                                    (email) => (
+                                      <button
+                                        key={email}
+                                        type="button"
+                                        onClick={() => handleCopyEmail(email)}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1.5 font-mono text-xs text-zinc-200 transition hover:border-white/25"
+                                      >
+                                        {email}
+                                        {copiedEmail === email ? (
+                                          <Check className="h-3 w-3 text-emerald-400" />
+                                        ) : (
+                                          <Copy className="h-3 w-3 text-zinc-500" />
+                                        )}
+                                      </button>
+                                    )
+                                  )}
+                                </div>
+                              ) : (
+                                <p className="mt-2 text-xs text-zinc-500">
+                                  No public emails exposed on crawled pages.
+                                </p>
+                              )}
+                            </div>
+
+                            {/* Leadership */}
+                            <div>
+                              <h3 className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                                <Users className="h-3.5 w-3.5" />
+                                Key Leadership
+                              </h3>
+                              {activeResult.intelligence.leadership.length >
+                              0 ? (
+                                <ul className="mt-2.5 space-y-2">
+                                  {activeResult.intelligence.leadership.map(
+                                    (person, i) => (
+                                      <li
+                                        key={`${person.name}-${i}`}
+                                        className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-2"
+                                      >
+                                        <div className="min-w-0">
+                                          <p className="truncate text-xs font-medium text-white">
+                                            {person.name}
+                                          </p>
+                                          <p className="truncate text-[11px] text-zinc-400">
+                                            {person.role}
+                                          </p>
+                                        </div>
+                                        {person.linkedinUrl && (
+                                          <a
+                                            href={person.linkedinUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="shrink-0 rounded border border-white/10 px-2 py-0.5 font-mono text-[10px] text-zinc-300 transition hover:border-white/30 hover:text-white"
+                                          >
+                                            LinkedIn ↗
+                                          </a>
+                                        )}
+                                      </li>
+                                    )
+                                  )}
+                                </ul>
+                              ) : (
+                                <p className="mt-2 text-xs text-zinc-500">
+                                  No leadership profiles discovered.
+                                </p>
+                              )}
+                            </div>
                           </div>
                         </div>
+                      ) : (
+                        <div className="p-6 text-sm text-rose-300">
+                          {activeResult.error ||
+                            "Unable to extract intelligence for this domain."}
+                        </div>
+                      )
+                    ) : (
+                      /* Telemetry & Crawl Logs Tab */
+                      <div className="space-y-5 p-6 text-xs">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                          <TelemetryBox
+                            label="Raw HTML"
+                            value={`${(
+                              activeResult.tokenMetrics.rawHtmlBytes / 1024
+                            ).toFixed(1)} KB`}
+                          />
+                          <TelemetryBox
+                            label="Token Savings"
+                            value={`${activeResult.tokenMetrics.tokenSavingsPercent}%`}
+                          />
+                          <TelemetryBox
+                            label="Prompt Tokens"
+                            value={activeResult.tokenMetrics.llmPromptTokens.toLocaleString()}
+                          />
+                          <TelemetryBox
+                            label="API Cost"
+                            value={`$${activeResult.tokenMetrics.estimatedCostUsd.toFixed(
+                              6
+                            )}`}
+                          />
+                        </div>
 
-                        {res.warnings.length > 0 && (
-                          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-amber-200">
-                            <p className="font-semibold">Resilience Warnings</p>
-                            <ul className="mt-1 list-disc pl-4">
-                              {res.warnings.map((w, idx) => (
-                                <li key={idx}>{w}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-
-                        <div className="overflow-x-auto">
+                        <div className="overflow-x-auto rounded-xl border border-white/[0.08]">
                           <table className="w-full text-left font-mono text-[11px]">
                             <thead>
-                              <tr className="border-b border-slate-800 text-slate-400">
-                                <th className="pb-2 pr-4">Path</th>
-                                <th className="pb-2 pr-4">Status</th>
-                                <th className="pb-2 pr-4">Latency</th>
-                                <th className="pb-2 pr-4">Raw Bytes</th>
-                                <th className="pb-2">Cleaned Chars</th>
+                              <tr className="border-b border-white/[0.08] bg-white/[0.02] text-zinc-400">
+                                <th className="px-3 py-2.5">Path</th>
+                                <th className="px-3 py-2.5">Status</th>
+                                <th className="px-3 py-2.5">Latency</th>
+                                <th className="px-3 py-2.5">Raw</th>
+                                <th className="px-3 py-2.5">Cleaned</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-800/60">
-                              {res.crawledPages.map((p) => (
-                                <tr key={p.url} className="text-slate-300">
-                                  <td className="py-2 pr-4">{p.path}</td>
-                                  <td className="py-2 pr-4">
+                            <tbody className="divide-y divide-white/[0.05]">
+                              {activeResult.crawledPages.map((p) => (
+                                <tr key={p.url} className="text-zinc-300">
+                                  <td className="px-3 py-2">{p.path}</td>
+                                  <td className="px-3 py-2">
                                     <span
                                       className={
                                         p.status === "ok"
@@ -909,16 +984,15 @@ export default function LeadEnrichmentDashboard() {
                                           : "text-rose-400"
                                       }
                                     >
-                                      {p.statusCode ?? "ERR"}{" "}
-                                      {p.error ? `(${p.error})` : ""}
+                                      {p.statusCode ?? "ERR"}
                                     </span>
                                   </td>
-                                  <td className="py-2 pr-4">{p.durationMs}ms</td>
-                                  <td className="py-2 pr-4">
-                                    {p.rawBytes.toLocaleString()} B
+                                  <td className="px-3 py-2">{p.durationMs}ms</td>
+                                  <td className="px-3 py-2">
+                                    {(p.rawBytes / 1024).toFixed(1)} KB
                                   </td>
-                                  <td className="py-2">
-                                    {p.cleanedChars.toLocaleString()} chars
+                                  <td className="px-3 py-2">
+                                    {p.cleanedChars.toLocaleString()} ch
                                   </td>
                                 </tr>
                               ))}
@@ -928,50 +1002,75 @@ export default function LeadEnrichmentDashboard() {
                       </div>
                     )}
                   </div>
-                </article>
-              );
-            })}
+                )}
+              </div>
+            )}
           </section>
         ) : (
           !isRunning && (
-            /* Empty State & Architecture Overview */
-            <section className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/30 p-8 text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-slate-800 bg-slate-900 text-cyan-400">
-                <Download className="h-5 w-5" />
-              </div>
-              <h3 className="mt-4 text-base font-semibold text-white">
-                Ready to Enrich Target Domains
-              </h3>
-              <p className="mx-auto mt-1.5 max-w-xl text-xs leading-relaxed text-slate-400">
-                Click <strong>Run Enrichment Pipeline</strong> above to execute
-                live crawling, DOM token optimization, structured LLM
-                extraction, and LinkedIn leadership discovery on{" "}
-                <span className="font-mono text-slate-300">postman.com</span>,{" "}
-                <span className="font-mono text-slate-300">supabase.com</span>,
-                and <span className="font-mono text-slate-300">vapi.ai</span>.
-              </p>
+            /* Bento Architecture Showcase (Initial State) */
+            <section className="mx-auto mt-14 max-w-5xl">
+              <div className="grid gap-4 md:grid-cols-3">
+                <div className="rounded-2xl border border-white/[0.08] bg-zinc-950/70 p-6 md:col-span-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[11px] uppercase tracking-wider text-zinc-500">
+                      01 · DOM Token Compression
+                    </span>
+                    <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-400">
+                      ~98% smaller
+                    </span>
+                  </div>
+                  <h3 className="mt-3 text-lg font-semibold tracking-tight text-white">
+                    Zero raw HTML dumps sent to your LLM.
+                  </h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-zinc-400">
+                    Automatically discovers <code className="text-zinc-200">/about</code>,{" "}
+                    <code className="text-zinc-200">/team</code>,{" "}
+                    <code className="text-zinc-200">/contact</code>, and{" "}
+                    <code className="text-zinc-200">/pricing</code>, strips
+                    scripts, SVGs, and nav boilerplate, and preserves JSON-LD
+                    and contact signals.
+                  </p>
+                  <div className="mt-5 grid grid-cols-3 gap-3 rounded-xl border border-white/[0.06] bg-black/50 p-3.5 font-mono text-xs">
+                    <div>
+                      <span className="text-zinc-500">Raw DOM</span>
+                      <p className="mt-1 text-zinc-200">~180 KB</p>
+                    </div>
+                    <div>
+                      <span className="text-zinc-500">Optimized</span>
+                      <p className="mt-1 text-emerald-400">~2.4 KB</p>
+                    </div>
+                    <div>
+                      <span className="text-zinc-500">Validation</span>
+                      <p className="mt-1 text-zinc-200">Strict Zod</p>
+                    </div>
+                  </div>
+                </div>
 
-              <div className="mx-auto mt-8 grid max-w-4xl gap-4 text-left sm:grid-cols-2 lg:grid-cols-4">
-                <PipelineStepCard
-                  step="01"
-                  title="Automated Browsing"
-                  desc="Fetches homepage + discovers /about, /team, /company, /contact, /pricing with SPA fallback."
-                />
-                <PipelineStepCard
-                  step="02"
-                  title="Token Optimization"
-                  desc="Strips scripts, SVGs, CSS & nav boilerplate before LLM inference, cutting tokens by ~85%+."
-                />
-                <PipelineStepCard
-                  step="03"
-                  title="Structured Output"
-                  desc="Zod-validated JSON schema extraction for Overview, ICP, Emails, Leadership & Confidence."
-                />
-                <PipelineStepCard
-                  step="04"
-                  title="Resilience & Search"
-                  desc="Per-domain timeout/403/404 isolation + external LinkedIn search fallback & cost telemetry."
-                />
+                <div className="flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-zinc-950/70 p-6">
+                  <div>
+                    <span className="font-mono text-[11px] uppercase tracking-wider text-zinc-500">
+                      02 · Quick Benchmark
+                    </span>
+                    <h3 className="mt-3 text-lg font-semibold tracking-tight text-white">
+                      Test 3 live targets now.
+                    </h3>
+                    <p className="mt-1.5 text-sm text-zinc-400">
+                      Run the full pipeline against{" "}
+                      <span className="font-mono text-zinc-200">postman.com</span>,{" "}
+                      <span className="font-mono text-zinc-200">supabase.com</span>,
+                      and <span className="font-mono text-zinc-200">vapi.ai</span>.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => runEnrichment(TEST_TARGETS)}
+                    className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.05] px-4 py-2.5 text-xs font-medium text-white transition hover:bg-white/[0.1]"
+                  >
+                    <Terminal className="h-3.5 w-3.5" />
+                    Run Live Benchmark
+                  </button>
+                </div>
               </div>
             </section>
           )
@@ -981,67 +1080,26 @@ export default function LeadEnrichmentDashboard() {
   );
 }
 
-function MetricCard({
-  label,
-  value,
-  icon,
-}: {
-  label: string;
-  value: string;
-  icon: React.ReactNode;
-}) {
+function StatInline({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-slate-800/90 bg-slate-900/70 p-4">
-      <div className="flex items-center justify-between text-xs text-slate-400">
-        <span>{label}</span>
-        {icon}
-      </div>
-      <p className="mt-2 font-mono text-xl font-bold text-white">{value}</p>
+    <div>
+      <span className="text-[11px] uppercase tracking-wider text-zinc-500">
+        {label}
+      </span>
+      <p className="font-mono text-base font-semibold text-white tabular-nums">
+        {value}
+      </p>
     </div>
   );
 }
 
-function StatusBadge({ status }: { status: EnrichmentResult["status"] }) {
-  if (status === "success") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
-        <CheckCircle2 className="h-3 w-3" />
-        Success
-      </span>
-    );
-  }
-  if (status === "partial") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
-        <AlertTriangle className="h-3 w-3" />
-        Partial
-      </span>
-    );
-  }
+function TelemetryBox({ label, value }: { label: string; value: string }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 py-0.5 text-[11px] font-medium text-rose-300">
-      <XCircle className="h-3 w-3" />
-      Failed
-    </span>
-  );
-}
-
-function PipelineStepCard({
-  step,
-  title,
-  desc,
-}: {
-  step: string;
-  title: string;
-  desc: string;
-}) {
-  return (
-    <div className="rounded-xl border border-slate-800/80 bg-slate-950/60 p-4">
-      <span className="font-mono text-xs font-bold text-cyan-400">
-        STEP {step}
-      </span>
-      <h4 className="mt-1 text-sm font-semibold text-white">{title}</h4>
-      <p className="mt-1 text-xs leading-relaxed text-slate-400">{desc}</p>
+    <div className="rounded-lg border border-white/[0.07] bg-white/[0.02] p-3">
+      <span className="text-[11px] text-zinc-500">{label}</span>
+      <p className="mt-1 font-mono text-sm font-semibold text-white tabular-nums">
+        {value}
+      </p>
     </div>
   );
 }
